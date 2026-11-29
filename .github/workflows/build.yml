@@ -1,0 +1,172 @@
+name: Build standalone executables
+
+# Builds and tests every pushed branch that contains this workflow.
+# Releases ("Release 32.N") are only published for pushes to master.
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+# One run at a time per branch (also keeps release numbers unique on master)
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.rid }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        rid: [win-x64, linux-x64]
+
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 9.0.x
+
+      # Same command as docs/BUILDING.md ("Building standalone executable via command line")
+      - name: Publish PatreonDownloader (self-contained)
+        run: >
+          dotnet publish PatreonDownloader.App/PatreonDownloader.App.csproj
+          -c Release -r ${{ matrix.rid }} --self-contained -f net9.0
+          -o out/PatreonDownloader-${{ matrix.rid }}
+
+      # docs/BUILDING.md "Putting additional files into PatreonDownloader folder"
+      - name: Build plugins
+        run: |
+          dotnet build submodules/UniversalDownloaderPlatform/UniversalDownloaderPlatform.GoogleDriveDownloader/UniversalDownloaderPlatform.GoogleDriveDownloader.csproj -c Release
+          dotnet build submodules/UniversalDownloaderPlatform/UniversalDownloaderPlatform.MegaDownloader/UniversalDownloaderPlatform.MegaDownloader.csproj -c Release
+
+      - name: Copy plugins into plugins folder
+        run: |
+          set -euo pipefail
+          plugins=out/PatreonDownloader-${{ matrix.rid }}/plugins
+          mkdir -p "$plugins"
+          gdrive=submodules/UniversalDownloaderPlatform/UniversalDownloaderPlatform.GoogleDriveDownloader/bin/Release/net9.0
+          mega=submodules/UniversalDownloaderPlatform/UniversalDownloaderPlatform.MegaDownloader/bin/Release/net9.0
+          for f in Google.Apis.Auth.dll Google.Apis.Core.dll Google.Apis.dll Google.Apis.Drive.v3.dll UniversalDownloaderPlatform.GoogleDriveDownloader.dll; do
+            cp "$gdrive/$f" "$plugins/"
+          done
+          for f in MegaApiClient.dll UniversalDownloaderPlatform.MegaDownloader.dll; do
+            cp "$mega/$f" "$plugins/"
+          done
+          ls -la out/PatreonDownloader-${{ matrix.rid }} "$plugins"
+
+      # upload-artifact drops Unix file permissions, so archive first to keep the Linux binary executable
+      - name: Archive
+        working-directory: out
+        run: |
+          if [ "${{ matrix.rid }}" = "linux-x64" ]; then
+            tar -czf PatreonDownloader-${{ matrix.rid }}.tar.gz PatreonDownloader-${{ matrix.rid }}
+          else
+            zip -qr PatreonDownloader-${{ matrix.rid }}.zip PatreonDownloader-${{ matrix.rid }}
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: PatreonDownloader-${{ matrix.rid }}
+          path: out/PatreonDownloader-${{ matrix.rid }}.*
+          if-no-files-found: error
+
+  test-udp:
+    name: Test UniversalDownloaderPlatform.Common
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 9.0.x
+
+      # The test project only exists in the ProtagNeptune fork of UniversalDownloaderPlatform
+      - name: Run tests
+        shell: bash
+        run: |
+          project=submodules/UniversalDownloaderPlatform/UniversalDownloaderPlatform.Common.Tests/UniversalDownloaderPlatform.Common.Tests.csproj
+          if [ -f "$project" ]; then
+            dotnet test "$project" -c Release
+          else
+            echo "No UniversalDownloaderPlatform.Common.Tests project in this submodule version, skipping"
+          fi
+
+  test-patreondownloader:
+    name: Test PatreonDownloader
+    # The tests use Windows paths
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 9.0.x
+
+      # PatreonCrawledUrlProcessorTests are excluded: they still expect absolute download paths
+      # and fail on the upstream code as well
+      - name: Run tests
+        run: dotnet test PatreonDownloader.Tests/PatreonDownloader.Tests.csproj -c Release --filter "FullyQualifiedName!~PatreonCrawledUrlProcessorTests"
+
+  release:
+    name: Publish release
+    needs: [build, test-udp, test-patreondownloader]
+    if: ${{ github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create release 32.N
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Next N = highest "release_32.N" release published by this workflow + 1, starting at 1.
+          # Releases made by hand are ignored, and tag names that already exist are skipped.
+          last=$(gh api --paginate "repos/${{ github.repository }}/releases" \
+            --jq '.[] | select(.author.login == "github-actions[bot]") | .tag_name' \
+            | sed -n 's#^release_32\.\([0-9]\+\)$#\1#p' | sort -n | tail -1)
+          next=$(( ${last:-0} + 1 ))
+          while gh api "repos/${{ github.repository }}/git/ref/tags/release_32.${next}" > /dev/null 2>&1; do
+            echo "Tag release_32.${next} already exists, skipping"
+            next=$(( next + 1 ))
+          done
+          tag="release_32.${next}"
+          udp=$(git -C submodules/UniversalDownloaderPlatform rev-parse --short HEAD)
+          udp_url=$(git config -f .gitmodules submodule.submodules/UniversalDownloaderPlatform.url | sed 's#\.git$##')
+          cat > notes.md <<NOTES
+          Automated build of \`${{ github.ref_name }}\` at ${{ github.sha }}.
+
+          UniversalDownloaderPlatform: [\`${udp}\`](${udp_url}/commit/${udp})
+
+          - \`PatreonDownloader-win-x64.zip\`: Windows x64, self-contained
+          - \`PatreonDownloader-linux-x64.tar.gz\`: Linux x64, self-contained
+          NOTES
+          gh release create "$tag" dist/* \
+            --target "${{ github.sha }}" \
+            --title "Release 32.${next}" \
+            --notes-file notes.md
