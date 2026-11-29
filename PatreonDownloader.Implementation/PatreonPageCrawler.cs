@@ -211,19 +211,6 @@ namespace PatreonDownloader.Implementation
                     OnNewCrawledUrl(new NewCrawledUrlEventArgs((CrawledUrl)subEntry.Clone()));
                 }
 
-                //External urls via plugins (including direct via default plugin)
-                //2026-03-08: disabled due to patreon getting rid of html contentn data replacing it with JSON. Current implementation expects pure HTML.
-                /*List<string> pluginUrls = await _pluginManager.ExtractSupportedUrls(jsonEntry.Attributes.ContentJsonString);
-                foreach (string url in pluginUrls)
-                {
-                    PatreonCrawledUrl subEntry = (PatreonCrawledUrl)entry.Clone();
-                    subEntry.Url = url;
-                    subEntry.UrlType = PatreonCrawledUrlType.ExternalUrl;
-                    crawledUrls.Add(subEntry);
-                    _logger.Info($"[{jsonEntry.Id}] New external entry: {subEntry.Url}");
-                    OnNewCrawledUrl(new NewCrawledUrlEventArgs((CrawledUrl)subEntry.Clone()));
-                }*/
-
                 _logger.Debug($"[{jsonEntry.Id}] Scanning attachment data");
                 //Attachments
                 if(jsonEntry.Relationships.AttachmentsMedia?.Data != null)
@@ -297,6 +284,45 @@ namespace PatreonDownloader.Implementation
                         subEntry.FileId = image.Id;
                         crawledUrls.Add(subEntry);
                         _logger.Info($"[{jsonEntry.Id} M-{image.Id}] New media entry from {subEntry.Url}");
+                        OnNewCrawledUrl(new NewCrawledUrlEventArgs((CrawledUrl)subEntry.Clone()));
+                    }
+                }
+
+                //External urls via plugins (including direct via default plugin)
+                //Patreon now provides the post content as JSON (content_json_string) instead of HTML,
+                //convert it to HTML since url extraction in plugins expects HTML
+                string contentHtml = null;
+                try
+                {
+                    contentHtml = PatreonContentJsonHelper.ToHtml(jsonEntry.Attributes.ContentJsonString);
+                }
+                catch (Exception ex)
+                {
+                    string msg = $"Unable to parse post content, external urls will not be extracted: {ex.Message}";
+                    _logger.Error($"[{jsonEntry.Id}] {msg}");
+                    OnCrawlerMessage(new CrawlerMessageEventArgs(CrawlerMessageType.Error, msg, jsonEntry.Id));
+                }
+
+                if (!string.IsNullOrEmpty(contentHtml))
+                {
+                    List<string> pluginUrls = await _pluginManager.ExtractSupportedUrls(contentHtml);
+                    foreach (string url in pluginUrls)
+                    {
+                        //Images in the post text are usually the post's media, don't download them twice
+                        PatreonCrawledUrl duplicateFileEntry = crawledUrls.FirstOrDefault(x => x.PostId == entry.PostId &&
+                                                                                              (x.UrlType == PatreonCrawledUrlType.PostMedia || x.UrlType == PatreonCrawledUrlType.PostAttachment) &&
+                                                                                              PatreonFileHashHelper.IsSameFile(x.Url, url));
+                        if (duplicateFileEntry != null)
+                        {
+                            _logger.Debug($"[{jsonEntry.Id}] External url is the same file as {(duplicateFileEntry.UrlType == PatreonCrawledUrlType.PostMedia ? "media" : "attachment")} {duplicateFileEntry.FileId}, skipping: {url}");
+                            continue;
+                        }
+
+                        PatreonCrawledUrl subEntry = (PatreonCrawledUrl)entry.Clone();
+                        subEntry.Url = url;
+                        subEntry.UrlType = PatreonCrawledUrlType.ExternalUrl;
+                        crawledUrls.Add(subEntry);
+                        _logger.Info($"[{jsonEntry.Id}] New external entry: {subEntry.Url}");
                         OnNewCrawledUrl(new NewCrawledUrlEventArgs((CrawledUrl)subEntry.Clone()));
                     }
                 }
