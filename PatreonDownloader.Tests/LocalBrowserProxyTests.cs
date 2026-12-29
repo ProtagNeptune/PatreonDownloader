@@ -63,12 +63,15 @@ namespace PatreonDownloader.Tests
             try
             {
                 using TcpClient client = await ConnectToProxy(proxy);
+                //Not available from TcpClient after the shutdown
+                NetworkStream clientStream = client.GetStream();
+
                 //Data sent together with the request must not be lost
                 await Send(client, $"CONNECT localhost:{GetPort(server)} HTTP/1.1\r\nHost: localhost\r\n\r\nping");
 
                 using (TcpClient connection = await server.AcceptTcpClientAsync().WaitAsync(Timeout))
                 {
-                    Assert.Equal("HTTP/1.1 200 Connection Established\r\n\r\n", await ReadHeader(client.GetStream()));
+                    Assert.Equal("HTTP/1.1 200 Connection Established\r\n\r\n", await ReadHeader(clientStream));
 
                     //Response must be delivered even if the client has finished sending data
                     client.Client.Shutdown(SocketShutdown.Send);
@@ -77,7 +80,7 @@ namespace PatreonDownloader.Tests
                     await Send(connection, "pong");
                 }
 
-                Assert.Equal("pong", await ReadToEnd(client.GetStream()));
+                Assert.Equal("pong", await ReadToEnd(clientStream));
             }
             finally
             {
