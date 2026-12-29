@@ -29,7 +29,7 @@ Due to Cloudflare protection triggering on all connections with TLS version lowe
 ## Using with a VPN
 If PatreonDownloader does not work while your VPN is enabled, exclude PatreonDownloader.App.exe from the VPN (split tunneling). On Windows the built-in browser connects through PatreonDownloader.App.exe, so it does not need its own rule. This does not apply if you use a proxy server.
 
-On Windows PatreonDownloader only uses IPv4 if it is available. To allow IPv6, set the environment variable `DOTNET_SYSTEM_NET_DISABLEIPV6` to `0`.
+On Windows PatreonDownloader uses IPv4 by default, unless you use a proxy server or IPv4 is not available. To allow IPv6, set the environment variable `DOTNET_SYSTEM_NET_DISABLEIPV6` to `0`.
 
 ## Build instructions
 See docs\BUILDING.md

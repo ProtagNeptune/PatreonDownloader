@@ -1,7 +1,6 @@
 ﻿using System;
 using System.Linq;
 using System.Net;
-using System.Net.Http;
 using System.Threading.Tasks;
 using CommandLine;
 using Microsoft.Extensions.Configuration;
@@ -24,13 +23,18 @@ namespace PatreonDownloader.App
         private static readonly Logger _logger = LogManager.GetCurrentClassLogger();
         private static UniversalDownloader _universalDownloader;
         private static LocalBrowserProxy _browserProxy;
+        private static bool _isUseBrowserProxy;
         private static IConfiguration _configuration;
         private static int _filesDownloaded;
 
         static async Task Main(string[] args)
         {
-            //User's proxy server might only be available via IPv6
-            if (!args.Any(x => x.StartsWith("--proxy-server-address", StringComparison.Ordinal)))
+            //VPN clients on Windows apply split tunneling rules to each executable separately and might miss dual-stack sockets.
+            //Do not change anything if a proxy server is provided by the user or configured in the system.
+            _isUseBrowserProxy = OperatingSystem.IsWindows() &&
+                                 !args.Any(x => x.StartsWith("--proxy-server-address", StringComparison.Ordinal)) &&
+                                 !NetworkHelper.IsSystemProxyUsed();
+            if (_isUseBrowserProxy)
                 NetworkHelper.PreferIPv4();
 
             _configuration = new ConfigurationBuilder()
@@ -158,10 +162,8 @@ namespace PatreonDownloader.App
                 throw new Exception($"Invalid proxy server address: {commandLineOptions.ProxyServerAddress}");
             }
 
-            //VPN clients on Windows apply split tunneling rules to each executable separately, so the browser would need its own rule.
-            //Pass its traffic through this process instead, unless a proxy server is provided by the user or configured in the system.
-            if (OperatingSystem.IsWindows() && string.IsNullOrWhiteSpace(commandLineOptions.ProxyServerAddress) &&
-                HttpClient.DefaultProxy.GetProxy(new Uri("https://www.patreon.com/")) == null)
+            //Pass browser's traffic through this process, otherwise the browser would need its own split tunneling rule
+            if (_isUseBrowserProxy)
                 _browserProxy = new LocalBrowserProxy();
 
             PatreonDownloaderSettings settings = new PatreonDownloaderSettings

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 
@@ -10,6 +11,24 @@ namespace PatreonDownloader.Implementation.Helpers
     {
         private const string DisableIPv6Switch = "System.Net.DisableIPv6";
         private const string DisableIPv6Variable = "DOTNET_SYSTEM_NET_DISABLEIPV6";
+
+        //Proxy auto-configuration scripts might use a proxy only for some of the websites used to log in
+        private static readonly string[] LoginAddresses =
+        {
+            "https://www.patreon.com/",
+            "https://challenges.cloudflare.com/",
+            "https://accounts.google.com/",
+            "https://appleid.apple.com/",
+            "https://www.facebook.com/"
+        };
+
+        /// <summary>
+        /// Check if a proxy server configured in the system is used for any of the websites required to log in
+        /// </summary>
+        public static bool IsSystemProxyUsed()
+        {
+            return LoginAddresses.Any(x => HttpClient.DefaultProxy.GetProxy(new Uri(x)) != null);
+        }
 
         /// <summary>
         /// Make .NET use plain IPv4 sockets if this computer has an IPv4 connection.
