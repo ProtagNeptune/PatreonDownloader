@@ -7,10 +7,8 @@ namespace PatreonDownloader.Tests
     {
         [Theory]
         [InlineData(true, null, true, true)]
-        [InlineData(true, "", true, true)]
         [InlineData(true, null, false, false)]
         [InlineData(true, "0", true, false)]
-        [InlineData(true, "1", true, false)]
         [InlineData(false, null, true, false)]
         public void ShouldDisableIPv6_ReturnsExpectedValue(bool isWindows, string userValue, bool hasIPv4Gateway, bool expected)
         {

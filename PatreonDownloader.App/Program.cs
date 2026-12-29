@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Threading.Tasks;
 using CommandLine;
 using Microsoft.Extensions.Configuration;
@@ -28,7 +29,9 @@ namespace PatreonDownloader.App
 
         static async Task Main(string[] args)
         {
-            NetworkHelper.PreferIPv4();
+            //User's proxy server might only be available via IPv6
+            if (!args.Any(x => x.StartsWith("--proxy-server-address", StringComparison.Ordinal)))
+                NetworkHelper.PreferIPv4();
 
             _configuration = new ConfigurationBuilder()
                 .AddJsonFile("settings.json", true, false)
@@ -156,8 +159,9 @@ namespace PatreonDownloader.App
             }
 
             //VPN clients on Windows apply split tunneling rules to each executable separately, so the browser would need its own rule.
-            //Pass its traffic through this process instead, unless the user has provided a proxy server.
-            if (OperatingSystem.IsWindows() && string.IsNullOrWhiteSpace(commandLineOptions.ProxyServerAddress))
+            //Pass its traffic through this process instead, unless a proxy server is provided by the user or configured in the system.
+            if (OperatingSystem.IsWindows() && string.IsNullOrWhiteSpace(commandLineOptions.ProxyServerAddress) &&
+                HttpClient.DefaultProxy.GetProxy(new Uri("https://www.patreon.com/")) == null)
                 _browserProxy = new LocalBrowserProxy();
 
             PatreonDownloaderSettings settings = new PatreonDownloaderSettings

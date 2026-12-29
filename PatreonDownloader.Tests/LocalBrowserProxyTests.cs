@@ -51,12 +51,14 @@ namespace PatreonDownloader.Tests
             return server;
         }
 
+        private static LocalBrowserProxy CreateUnrestrictedProxy() => new LocalBrowserProxy((_, _) => true);
+
         private static int GetPort(TcpListener server) => ((IPEndPoint)server.LocalEndpoint).Port;
 
         [Fact]
         public async Task Connect_RelaysDataInBothDirections()
         {
-            using LocalBrowserProxy proxy = new LocalBrowserProxy();
+            using LocalBrowserProxy proxy = CreateUnrestrictedProxy();
             TcpListener server = StartServer();
             try
             {
@@ -64,30 +66,14 @@ namespace PatreonDownloader.Tests
                 //Data sent together with the request must not be lost
                 await Send(client, $"CONNECT localhost:{GetPort(server)} HTTP/1.1\r\nHost: localhost\r\n\r\nping");
 
-                using TcpClient connection = await server.AcceptTcpClientAsync().WaitAsync(Timeout);
-                Assert.Equal("HTTP/1.1 200 Connection Established\r\n\r\n", await ReadHeader(client.GetStream()));
-
-                client.Client.Shutdown(SocketShutdown.Send);
-                Assert.Equal("ping", await ReadToEnd(connection.GetStream()));
-            }
-            finally
-            {
-                server.Stop();
-            }
-        }
-
-        [Fact]
-        public async Task Connect_ServerResponds_ClientReceivesResponse()
-        {
-            using LocalBrowserProxy proxy = new LocalBrowserProxy();
-            TcpListener server = StartServer();
-            try
-            {
-                using TcpClient client = await ConnectToProxy(proxy);
-                await Send(client, $"CONNECT 127.0.0.1:{GetPort(server)} HTTP/1.1\r\n\r\n");
                 using (TcpClient connection = await server.AcceptTcpClientAsync().WaitAsync(Timeout))
                 {
-                    await ReadHeader(client.GetStream());
+                    Assert.Equal("HTTP/1.1 200 Connection Established\r\n\r\n", await ReadHeader(client.GetStream()));
+
+                    //Response must be delivered even if the client has finished sending data
+                    client.Client.Shutdown(SocketShutdown.Send);
+                    using StreamReader reader = new StreamReader(connection.GetStream(), Encoding.Latin1, leaveOpen: true);
+                    Assert.Equal("ping", await reader.ReadToEndAsync().WaitAsync(Timeout));
                     await Send(connection, "pong");
                 }
 
@@ -102,20 +88,27 @@ namespace PatreonDownloader.Tests
         [Fact]
         public async Task PlainHttp_ForwardsRequest()
         {
-            using LocalBrowserProxy proxy = new LocalBrowserProxy();
+            using LocalBrowserProxy proxy = CreateUnrestrictedProxy();
             TcpListener server = StartServer();
             try
             {
                 using TcpClient client = await ConnectToProxy(proxy);
-                await Send(client, $"GET http://127.0.0.1:{GetPort(server)}/a?b=c HTTP/1.1\r\nHost: 127.0.0.1\r\nProxy-Connection: keep-alive\r\n\r\n");
+                await Send(client, $"POST http://127.0.0.1:{GetPort(server)}/a?b=c HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nProxy-Connection: keep-alive\r\n\r\n");
 
                 using (TcpClient connection = await server.AcceptTcpClientAsync().WaitAsync(Timeout))
                 {
-                    Assert.Equal("GET /a?b=c HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", await ReadHeader(connection.GetStream()));
-                    await Send(connection, "HTTP/1.1 204 No Content\r\n\r\n");
+                    Assert.Equal("POST /a?b=c HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\n", await ReadHeader(connection.GetStream()));
+
+                    //Request body must be delivered before the server responds
+                    await Send(client, "ping");
+                    byte[] body = new byte[4];
+                    await connection.GetStream().ReadExactlyAsync(body).AsTask().WaitAsync(Timeout);
+                    Assert.Equal("ping", Encoding.Latin1.GetString(body));
+
+                    await Send(connection, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\npong");
                 }
 
-                Assert.Equal("HTTP/1.1 204 No Content\r\n\r\n", await ReadToEnd(client.GetStream()));
+                Assert.Equal("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong", await ReadToEnd(client.GetStream()));
             }
             finally
             {
@@ -130,7 +123,7 @@ namespace PatreonDownloader.Tests
             int port = GetPort(server);
             server.Stop();
 
-            using LocalBrowserProxy proxy = new LocalBrowserProxy();
+            using LocalBrowserProxy proxy = CreateUnrestrictedProxy();
             using TcpClient client = await ConnectToProxy(proxy);
             await Send(client, $"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n");
 
@@ -148,6 +141,38 @@ namespace PatreonDownloader.Tests
             await Send(client, request);
 
             Assert.StartsWith("HTTP/1.1 400 ", await ReadToEnd(client.GetStream()));
+        }
+
+        [Fact]
+        public async Task LocalDestination_ReturnsForbidden()
+        {
+            using LocalBrowserProxy proxy = new LocalBrowserProxy();
+            using TcpClient client = await ConnectToProxy(proxy);
+            await Send(client, "CONNECT localhost:443 HTTP/1.1\r\n\r\n");
+
+            Assert.StartsWith("HTTP/1.1 403 ", await ReadToEnd(client.GetStream()));
+        }
+
+        [Theory]
+        [InlineData("104.16.24.14", 443, true)]
+        [InlineData("104.16.24.14", 80, true)]
+        [InlineData("2606:4700::6810:180e", 443, true)]
+        [InlineData("104.16.24.14", 22, false)]
+        [InlineData("127.0.0.1", 443, false)]
+        [InlineData("0.0.0.0", 443, false)]
+        [InlineData("10.0.0.1", 443, false)]
+        [InlineData("100.64.0.1", 443, false)]
+        [InlineData("169.254.1.1", 443, false)]
+        [InlineData("172.31.0.1", 443, false)]
+        [InlineData("172.32.0.1", 443, true)]
+        [InlineData("192.168.1.1", 443, false)]
+        [InlineData("::ffff:192.168.1.1", 443, false)]
+        [InlineData("::1", 443, false)]
+        [InlineData("fd00::1", 443, false)]
+        [InlineData("fe80::1", 443, false)]
+        public void IsAllowedDestination_ReturnsExpectedValue(string address, int port, bool expected)
+        {
+            Assert.Equal(expected, LocalBrowserProxy.IsAllowedDestination(IPAddress.Parse(address), port));
         }
 
         [Fact]

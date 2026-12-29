@@ -12,18 +12,20 @@ using NLog;
 namespace PatreonDownloader.Implementation
 {
     /// <summary>
-    /// Minimal HTTP proxy listening on the loopback interface. The built-in browser is pointed at it so that all of its
-    /// connections are opened by this process. The browser and the downloader then always use the same network route,
-    /// which is required because Patreon rejects requests if the cookies were issued to a different address
-    /// (for example when only one of the executables is excluded from a VPN).
+    /// Minimal HTTP proxy listening on the loopback interface. The built-in browser is pointed at it so that its web traffic
+    /// is sent by this process. The browser and the downloader then use the same network route even if a VPN client
+    /// applies its rules to each executable separately. Patreon may reject requests coming from a VPN address.
+    /// Other local programs are able to connect to the proxy, so only public web servers can be accessed through it.
     /// </summary>
     public sealed class LocalBrowserProxy : IDisposable
     {
         private const int MaxHeaderSize = 64 * 1024;
         private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
+        private static readonly TimeSpan HalfCloseTimeout = TimeSpan.FromSeconds(10);
 
         private readonly Logger _logger = LogManager.GetCurrentClassLogger();
         private readonly TcpListener _listener;
+        private readonly Func<IPAddress, int, bool> _isAllowedDestination;
         private readonly CancellationTokenSource _cancellationTokenSource = new CancellationTokenSource();
 
         /// <summary>
@@ -34,8 +36,13 @@ namespace PatreonDownloader.Implementation
         /// <summary>
         /// Start the proxy on a free port
         /// </summary>
-        public LocalBrowserProxy()
+        public LocalBrowserProxy() : this(IsAllowedDestination)
         {
+        }
+
+        internal LocalBrowserProxy(Func<IPAddress, int, bool> isAllowedDestination)
+        {
+            _isAllowedDestination = isAllowedDestination;
             _listener = new TcpListener(IPAddress.Loopback, 0);
             _listener.Start();
             Address = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
@@ -95,6 +102,13 @@ namespace PatreonDownloader.Implementation
                         return;
                     }
 
+                    if (server == null)
+                    {
+                        _logger.Debug($"Browser proxy has blocked the connection to {target.Host}:{target.Port}");
+                        await SendStatus(clientStream, "403 Forbidden", cancellationToken);
+                        return;
+                    }
+
                     using (server)
                     {
                         using NetworkStream serverStream = new NetworkStream(server);
@@ -107,7 +121,7 @@ namespace PatreonDownloader.Implementation
                         if (remainder.Length > 0)
                             await serverStream.WriteAsync(remainder, cancellationToken);
 
-                        await Relay(clientStream, client, serverStream, server, cancellationToken);
+                        await Relay(clientStream, client, serverStream, server, forwardedHeader != null, cancellationToken);
                     }
                 }
             }
@@ -123,7 +137,7 @@ namespace PatreonDownloader.Implementation
         }
 
         /// <summary>
-        /// Read everything up to the end of the request header
+        /// Read everything up to the end of the request or response header
         /// </summary>
         /// <returns>Header including the empty line (null if the connection was closed or the header is too big) and any data received after it</returns>
         private static async Task<(string, byte[])> ReadHeader(Stream stream, CancellationToken cancellationToken)
@@ -173,23 +187,66 @@ namespace PatreonDownloader.Implementation
             if (!Uri.TryCreate(requestLine[1], UriKind.Absolute, out target) || target.Scheme != Uri.UriSchemeHttp)
                 return false;
 
-            //Next request on this connection might be for a different server, so ask for the connection to be closed after the response
-            IEnumerable<string> headers = lines.Skip(1)
+            forwardedHeader = BuildHeader($"{requestLine[0]} {target.PathAndQuery} {requestLine[2]}", lines.Skip(1));
+            return true;
+        }
+
+        /// <summary>
+        /// Build request or response header which tells the receiver that the connection will not be reused
+        /// </summary>
+        private static string BuildHeader(string firstLine, IEnumerable<string> headers)
+        {
+            headers = headers
                 .Where(x => x.Length > 0 &&
                             !x.StartsWith("Connection:", StringComparison.OrdinalIgnoreCase) &&
+                            !x.StartsWith("Keep-Alive:", StringComparison.OrdinalIgnoreCase) &&
                             !x.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase))
                 .Append("Connection: close");
 
-            forwardedHeader = $"{requestLine[0]} {target.PathAndQuery} {requestLine[2]}\r\n{string.Join("\r\n", headers)}\r\n\r\n";
-            return true;
+            return $"{firstLine}\r\n{string.Join("\r\n", headers)}\r\n\r\n";
+        }
+
+        /// <summary>
+        /// Only web servers on the internet are allowed. The address is checked after it was resolved,
+        /// so web pages are not able to access this computer or the local network by using a custom domain name.
+        /// </summary>
+        internal static bool IsAllowedDestination(IPAddress address, int port)
+        {
+            if (port != 80 && port != 443)
+                return false;
+
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
+            if (IPAddress.IsLoopback(address))
+                return false;
+
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+                return !address.Equals(IPAddress.IPv6Any) && !address.IsIPv6LinkLocal && !address.IsIPv6UniqueLocal && !address.IsIPv6SiteLocal;
+
+            byte[] bytes = address.GetAddressBytes();
+            return (bytes[0], bytes[1]) switch
+            {
+                (0 or 10, _) => false,
+                (100, >= 64 and <= 127) => false,
+                (169, 254) => false,
+                (172, >= 16 and <= 31) => false,
+                (192, 168) => false,
+                _ => true
+            };
         }
 
         /// <summary>
         /// Connect to the server, IPv4 addresses are tried first
         /// </summary>
-        private static async Task<Socket> Connect(string host, int port, CancellationToken cancellationToken)
+        /// <returns>Connected socket or null if the destination is not allowed</returns>
+        private async Task<Socket> Connect(string host, int port, CancellationToken cancellationToken)
         {
-            IPAddress[] addresses = await Dns.GetHostAddressesAsync(host, cancellationToken);
+            IPAddress[] addresses = (await Dns.GetHostAddressesAsync(host, cancellationToken))
+                .Where(x => _isAllowedDestination(x, port))
+                .ToArray();
+            if (addresses.Length == 0)
+                return null;
 
             SocketException lastException = new SocketException((int)SocketError.HostNotFound);
             foreach (IPAddress address in addresses.OrderBy(x => x.AddressFamily == AddressFamily.InterNetwork ? 0 : 1))
@@ -220,26 +277,45 @@ namespace PatreonDownloader.Implementation
             throw lastException;
         }
 
-        private static async Task Relay(Stream clientStream, Socket client, Stream serverStream, Socket server, CancellationToken cancellationToken)
+        private static async Task Relay(Stream clientStream, Socket client, Stream serverStream, Socket server, bool isPlainHttp, CancellationToken cancellationToken)
         {
             Task upload = Copy(clientStream, serverStream, server, cancellationToken);
-            Task download = Copy(serverStream, clientStream, client, cancellationToken);
+            Task download = isPlainHttp
+                ? CopyResponse(serverStream, clientStream, client, cancellationToken)
+                : Copy(serverStream, clientStream, client, cancellationToken);
+
+            Task both = Task.WhenAll(upload, download);
 
             Task first = await Task.WhenAny(upload, download);
-            if (!first.IsCompletedSuccessfully)
-            {
-                //One of the connections is broken, close both to stop the other copy operation
-                client.Dispose();
-                server.Dispose();
-            }
+            if (first.IsCompletedSuccessfully)
+                await Task.WhenAny(both, Task.Delay(HalfCloseTimeout, cancellationToken));
 
-            await Task.WhenAll(upload, download);
+            //Stops the other copy operation if it is still running
+            client.Dispose();
+            server.Dispose();
+
+            await both;
         }
 
         private static async Task Copy(Stream source, Stream destination, Socket destinationSocket, CancellationToken cancellationToken)
         {
             await source.CopyToAsync(destination, cancellationToken);
             destinationSocket.Shutdown(SocketShutdown.Send);
+        }
+
+        /// <summary>
+        /// Copy plain HTTP response and tell the browser not to send another request using this connection
+        /// </summary>
+        private static async Task CopyResponse(Stream source, Stream destination, Socket destinationSocket, CancellationToken cancellationToken)
+        {
+            (string header, byte[] remainder) = await ReadHeader(source, cancellationToken);
+            if (header == null)
+                throw new IOException("Server did not return a valid response");
+
+            string[] lines = header.Split("\r\n");
+            await destination.WriteAsync(Encoding.Latin1.GetBytes(BuildHeader(lines[0], lines.Skip(1))), cancellationToken);
+            await destination.WriteAsync(remainder, cancellationToken);
+            await Copy(source, destination, destinationSocket, cancellationToken);
         }
 
         private static async Task SendStatus(Stream stream, string status, CancellationToken cancellationToken)
