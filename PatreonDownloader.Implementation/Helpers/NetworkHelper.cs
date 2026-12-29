@@ -12,7 +12,10 @@ namespace PatreonDownloader.Implementation.Helpers
         private const string DisableIPv6Switch = "System.Net.DisableIPv6";
         private const string DisableIPv6Variable = "DOTNET_SYSTEM_NET_DISABLEIPV6";
 
-        //Proxy auto-configuration scripts might use a proxy only for some of the websites used to log in
+        //If any of these is set .NET ignores the proxy settings of Windows
+        private static readonly string[] ProxyVariables = { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" };
+
+        //Automatically detected proxy configuration might use a proxy only for some of the websites used to log in
         private static readonly string[] LoginAddresses =
         {
             "https://www.patreon.com/",
@@ -23,11 +26,24 @@ namespace PatreonDownloader.Implementation.Helpers
         };
 
         /// <summary>
-        /// Check if a proxy server configured in the system is used for any of the websites required to log in
+        /// Check if a proxy server is configured in Windows or in the environment variables.
+        /// Automatic proxy detection is enabled by default, so it only counts if it finds a proxy for any of the websites required to log in.
         /// </summary>
         public static bool IsSystemProxyUsed()
         {
-            return LoginAddresses.Any(x => HttpClient.DefaultProxy.GetProxy(new Uri(x)) != null);
+            (string configurationUrl, string proxy) = WindowsProxyHelper.GetProxySettings();
+            return HasProxySettings(Environment.GetEnvironmentVariable, configurationUrl, proxy) ||
+                   LoginAddresses.Any(x => HttpClient.DefaultProxy.GetProxy(new Uri(x)) != null);
+        }
+
+        /// <param name="getVariable">Get value of the environment variable</param>
+        /// <param name="configurationUrl">Address of the proxy auto-configuration script set in Windows</param>
+        /// <param name="proxy">Proxy servers set in Windows</param>
+        internal static bool HasProxySettings(Func<string, string> getVariable, string configurationUrl, string proxy)
+        {
+            return !string.IsNullOrEmpty(configurationUrl) ||
+                   !string.IsNullOrEmpty(proxy) ||
+                   ProxyVariables.Any(x => !string.IsNullOrEmpty(getVariable(x)));
         }
 
         /// <summary>
