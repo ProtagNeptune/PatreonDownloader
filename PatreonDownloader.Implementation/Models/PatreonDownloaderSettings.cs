@@ -55,6 +55,17 @@ namespace PatreonDownloader.Implementation.Models
         public Uri RemoteBrowserAddress { get; init; }
         public bool IsHeadlessBrowser { get; init; }
 
+        /// <summary>
+        /// Address of the proxy server used only by the built-in browser. If not set then the browser uses ProxyServerAddress.
+        /// </summary>
+        public string BrowserProxyServerAddress { get; init; }
+
+        string IPuppeteerSettings.ProxyServerAddress
+        {
+            get => BrowserProxyServerAddress ?? ProxyServerAddress;
+            init => ProxyServerAddress = value;
+        }
+
         public PatreonDownloaderSettings()
         {
             SaveDescriptions = true;

@@ -26,6 +26,9 @@ Due to Cloudflare protection triggering on all connections with TLS version lowe
 * Windows 10 1903 and newer
 * Linux and other systems with OpenSSL 1.1.1 and newer
 
+## Using with a VPN
+If PatreonDownloader does not work while your VPN is enabled, exclude PatreonDownloader.App.exe from the VPN (split tunneling). On Windows the built-in browser connects through PatreonDownloader.App.exe, so it does not need its own rule.
+
 ## Build instructions
 See docs\BUILDING.md
 
