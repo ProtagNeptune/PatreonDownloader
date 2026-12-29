@@ -16,7 +16,7 @@ namespace PatreonDownloader.Implementation
     /// Minimal HTTP proxy listening on the loopback interface. The built-in browser is pointed at it so that its web traffic
     /// is sent by this process. The browser and the downloader then use the same network route even if a VPN client
     /// applies its rules to each executable separately. Patreon may reject requests coming from a VPN address.
-    /// Only this process and the processes started by it can use the proxy, and only public web servers can be accessed through it.
+    /// Only this process and the processes started by it can use the proxy, and only web servers outside of the local network can be accessed through it.
     /// Windows only.
     /// </summary>
     public sealed class LocalBrowserProxy : IDisposable
@@ -252,7 +252,8 @@ namespace PatreonDownloader.Implementation
         }
 
         /// <summary>
-        /// Connect to the server, IPv4 addresses are tried first
+        /// Connect to the server. Addresses are tried in the order provided by the system, the same way as in the downloader.
+        /// Only IPv4 addresses are returned if IPv6 is disabled, see NetworkHelper.PreferIPv4
         /// </summary>
         /// <returns>Connected socket or null if the destination is not allowed</returns>
         private async Task<Socket> Connect(string host, int port, CancellationToken cancellationToken)
@@ -264,7 +265,7 @@ namespace PatreonDownloader.Implementation
                 return null;
 
             SocketException lastException = new SocketException((int)SocketError.HostNotFound);
-            foreach (IPAddress address in addresses.OrderBy(x => x.AddressFamily == AddressFamily.InterNetwork ? 0 : 1))
+            foreach (IPAddress address in addresses)
             {
                 Socket socket = null;
                 using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
