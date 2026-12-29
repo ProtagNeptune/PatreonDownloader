@@ -16,7 +16,7 @@ namespace PatreonDownloader.Implementation
     /// Minimal HTTP proxy listening on the loopback interface. The built-in browser is pointed at it so that its web traffic
     /// is sent by this process. The browser and the downloader then use the same network route even if a VPN client
     /// applies its rules to each executable separately. Patreon may reject requests coming from a VPN address.
-    /// Only this process and the processes started by it can use the proxy, and only web servers outside of the local network can be accessed through it.
+    /// Only this process and the processes started by it can use the proxy, and web servers on private addresses cannot be accessed through it.
     /// Windows only.
     /// </summary>
     public sealed class LocalBrowserProxy : IDisposable
@@ -252,8 +252,20 @@ namespace PatreonDownloader.Implementation
         }
 
         /// <summary>
-        /// Connect to the server. Addresses are tried in the order provided by the system, the same way as in the downloader.
-        /// Only IPv4 addresses are returned if IPv6 is disabled, see NetworkHelper.PreferIPv4
+        /// Alternate between IPv6 and IPv4 addresses, starting with the first address provided by the system.
+        /// The browser waits 30 seconds for a connection, so both have to be tried before that if one of them does not respond.
+        /// </summary>
+        internal static IEnumerable<IPAddress> AlternateAddressFamilies(IEnumerable<IPAddress> addresses)
+        {
+            return addresses
+                .GroupBy(x => x.AddressFamily)
+                .SelectMany(x => x.Select((address, index) => (address, index)))
+                .OrderBy(x => x.index)
+                .Select(x => x.address);
+        }
+
+        /// <summary>
+        /// Connect to the server. Only IPv4 addresses are returned by the system if IPv6 is disabled, see NetworkHelper.PreferIPv4
         /// </summary>
         /// <returns>Connected socket or null if the destination is not allowed</returns>
         private async Task<Socket> Connect(string host, int port, CancellationToken cancellationToken)
@@ -265,7 +277,7 @@ namespace PatreonDownloader.Implementation
                 return null;
 
             SocketException lastException = new SocketException((int)SocketError.HostNotFound);
-            foreach (IPAddress address in addresses)
+            foreach (IPAddress address in AlternateAddressFamilies(addresses))
             {
                 Socket socket = null;
                 using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

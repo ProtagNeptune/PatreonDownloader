@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -186,6 +187,15 @@ namespace PatreonDownloader.Tests
         public void IsAllowedDestination_ReturnsExpectedValue(string address, int port, bool expected)
         {
             Assert.Equal(expected, LocalBrowserProxy.IsAllowedDestination(IPAddress.Parse(address), port));
+        }
+
+        [Theory]
+        [InlineData("192.0.2.1 192.0.2.2 2001:db8::1 2001:db8::2", "192.0.2.1 2001:db8::1 192.0.2.2 2001:db8::2")]
+        [InlineData("2001:db8::1 2001:db8::2 192.0.2.1", "2001:db8::1 192.0.2.1 2001:db8::2")]
+        [InlineData("192.0.2.1 192.0.2.2", "192.0.2.1 192.0.2.2")]
+        public void AlternateAddressFamilies_ReturnsExpectedOrder(string addresses, string expected)
+        {
+            Assert.Equal(expected, string.Join(" ", LocalBrowserProxy.AlternateAddressFamilies(addresses.Split(' ').Select(x => IPAddress.Parse(x)))));
         }
 
         [Fact]
