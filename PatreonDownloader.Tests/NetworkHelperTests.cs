@@ -21,9 +21,19 @@ namespace PatreonDownloader.Tests
         [InlineData(true, null, false, false)]
         [InlineData(true, "0", true, false)]
         [InlineData(false, null, true, false)]
-        public void ShouldDisableIPv6_ReturnsExpectedValue(bool isWindows, string userValue, bool hasIPv4Gateway, bool expected)
+        public void ShouldDisableIPv6_ReturnsExpectedValue(bool isWindows, string userValue, bool hasIPv4Connection, bool expected)
         {
-            Assert.Equal(expected, NetworkHelper.ShouldDisableIPv6(isWindows, userValue, () => hasIPv4Gateway));
+            Assert.Equal(expected, NetworkHelper.ShouldDisableIPv6(isWindows, userValue, () => hasIPv4Connection));
+        }
+
+        [Theory]
+        [InlineData(0x440, false)] //Internet over both
+        [InlineData(0x040, false)] //Internet over IPv4
+        [InlineData(0x420, true)] //Local network over IPv4, internet over IPv6
+        [InlineData(0x000, false)] //Disconnected
+        public void IsOnlyIPv6Online_ReturnsExpectedValue(int connectivity, bool expected)
+        {
+            Assert.Equal(expected, NetworkHelper.IsOnlyIPv6Online(connectivity));
         }
     }
 }

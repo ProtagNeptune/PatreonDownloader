@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Reflection;
 
 namespace PatreonDownloader.Implementation.Helpers
 {
@@ -11,6 +12,11 @@ namespace PatreonDownloader.Implementation.Helpers
     {
         private const string DisableIPv6Switch = "System.Net.DisableIPv6";
         private const string DisableIPv6Variable = "DOTNET_SYSTEM_NET_DISABLEIPV6";
+
+        //Windows Network List Manager and its NLM_CONNECTIVITY flags
+        private static readonly Guid NetworkListManagerId = new Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B");
+        private const int ConnectivityIPv4Internet = 0x40;
+        private const int ConnectivityIPv6Internet = 0x400;
 
         //If any of these is set .NET ignores the proxy settings of Windows
         private static readonly string[] ProxyVariables = { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" };
@@ -54,16 +60,41 @@ namespace PatreonDownloader.Implementation.Helpers
         /// </summary>
         public static void PreferIPv4()
         {
-            if (ShouldDisableIPv6(OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable(DisableIPv6Variable), HasIPv4Gateway))
+            if (ShouldDisableIPv6(OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable(DisableIPv6Variable), () => HasIPv4Gateway() && !IsOnlyIPv6Online()))
                 AppContext.SetSwitch(DisableIPv6Switch, true);
         }
 
         /// <param name="isWindows">Is application running on Windows</param>
         /// <param name="userValue">Value of the .NET environment variable, always respected if set by the user</param>
-        /// <param name="hasIPv4Gateway">Check if IPv4 connection is available</param>
-        internal static bool ShouldDisableIPv6(bool isWindows, string userValue, Func<bool> hasIPv4Gateway)
+        /// <param name="hasIPv4Connection">Check if IPv4 connection is available</param>
+        internal static bool ShouldDisableIPv6(bool isWindows, string userValue, Func<bool> hasIPv4Connection)
         {
-            return isWindows && string.IsNullOrEmpty(userValue) && hasIPv4Gateway();
+            return isWindows && string.IsNullOrEmpty(userValue) && hasIPv4Connection();
+        }
+
+        /// <summary>
+        /// Check if Windows has detected internet access over IPv6 but not over IPv4.
+        /// A test connection is not possible here: .NET would read the IPv6 switch before it is set.
+        /// </summary>
+        private static bool IsOnlyIPv6Online()
+        {
+            try
+            {
+                Type type = Type.GetTypeFromCLSID(NetworkListManagerId, true);
+                object manager = Activator.CreateInstance(type);
+                return IsOnlyIPv6Online(Convert.ToInt32(type.InvokeMember("GetConnectivity", BindingFlags.InvokeMethod, null, manager, null)));
+            }
+            catch (Exception)
+            {
+                //The service might be disabled, rely only on the IPv4 gateway in this case
+                return false;
+            }
+        }
+
+        /// <param name="connectivity">NLM_CONNECTIVITY flags</param>
+        internal static bool IsOnlyIPv6Online(int connectivity)
+        {
+            return (connectivity & ConnectivityIPv4Internet) == 0 && (connectivity & ConnectivityIPv6Internet) != 0;
         }
 
         private static bool HasIPv4Gateway()
