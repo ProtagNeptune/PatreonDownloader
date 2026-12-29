@@ -221,8 +221,9 @@ namespace PatreonDownloader.Implementation
         }
 
         /// <summary>
-        /// Only web servers on the internet are allowed. The address is checked after it was resolved,
-        /// so web pages are not able to access this computer or the local network by using a custom domain name.
+        /// Only web server ports are allowed. This computer, private and link-local addresses are blocked.
+        /// The address is checked after it was resolved, so web pages are not able to access them by using a custom domain name.
+        /// 198.18.0.0/15 is not public but it is allowed on purpose, some VPN clients resolve all websites to it.
         /// </summary>
         internal static bool IsAllowedDestination(IPAddress address, int port)
         {
