@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using NLog;
+using PatreonDownloader.Implementation.Helpers;
 
 namespace PatreonDownloader.Implementation
 {
@@ -15,16 +16,21 @@ namespace PatreonDownloader.Implementation
     /// Minimal HTTP proxy listening on the loopback interface. The built-in browser is pointed at it so that its web traffic
     /// is sent by this process. The browser and the downloader then use the same network route even if a VPN client
     /// applies its rules to each executable separately. Patreon may reject requests coming from a VPN address.
-    /// Other local programs are able to connect to the proxy, so only public web servers can be accessed through it.
+    /// Only this process and the processes started by it can use the proxy, and only public web servers can be accessed through it.
+    /// Windows only.
     /// </summary>
     public sealed class LocalBrowserProxy : IDisposable
     {
+        internal const string ClientNotAllowedStatus = "403 Client Not Allowed";
+        internal const string DestinationNotAllowedStatus = "403 Destination Not Allowed";
+
         private const int MaxHeaderSize = 64 * 1024;
         private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
         private static readonly TimeSpan HalfCloseTimeout = TimeSpan.FromSeconds(10);
 
         private readonly Logger _logger = LogManager.GetCurrentClassLogger();
         private readonly TcpListener _listener;
+        private readonly Func<Socket, bool> _isAllowedClient;
         private readonly Func<IPAddress, int, bool> _isAllowedDestination;
         private readonly CancellationTokenSource _cancellationTokenSource = new CancellationTokenSource();
 
@@ -36,12 +42,13 @@ namespace PatreonDownloader.Implementation
         /// <summary>
         /// Start the proxy on a free port
         /// </summary>
-        public LocalBrowserProxy() : this(IsAllowedDestination)
+        public LocalBrowserProxy() : this(WindowsProcessHelper.IsConnectedToOwnProcess, IsAllowedDestination)
         {
         }
 
-        internal LocalBrowserProxy(Func<IPAddress, int, bool> isAllowedDestination)
+        internal LocalBrowserProxy(Func<Socket, bool> isAllowedClient, Func<IPAddress, int, bool> isAllowedDestination)
         {
+            _isAllowedClient = isAllowedClient;
             _isAllowedDestination = isAllowedDestination;
             _listener = new TcpListener(IPAddress.Loopback, 0);
             _listener.Start();
@@ -84,6 +91,13 @@ namespace PatreonDownloader.Implementation
                     if (header == null)
                         return;
 
+                    if (!_isAllowedClient(client))
+                    {
+                        _logger.Warn("Browser proxy has rejected a connection from another program");
+                        await SendStatus(clientStream, ClientNotAllowedStatus, cancellationToken);
+                        return;
+                    }
+
                     if (!TryParseRequest(header, out Uri target, out string forwardedHeader))
                     {
                         await SendStatus(clientStream, "400 Bad Request", cancellationToken);
@@ -105,7 +119,7 @@ namespace PatreonDownloader.Implementation
                     if (server == null)
                     {
                         _logger.Debug($"Browser proxy has blocked the connection to {target.Host}:{target.Port}");
-                        await SendStatus(clientStream, "403 Forbidden", cancellationToken);
+                        await SendStatus(clientStream, DestinationNotAllowedStatus, cancellationToken);
                         return;
                     }
 

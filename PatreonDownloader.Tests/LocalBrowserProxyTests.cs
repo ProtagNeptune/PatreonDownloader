@@ -51,7 +51,7 @@ namespace PatreonDownloader.Tests
             return server;
         }
 
-        private static LocalBrowserProxy CreateUnrestrictedProxy() => new LocalBrowserProxy((_, _) => true);
+        private static LocalBrowserProxy CreateUnrestrictedProxy() => new LocalBrowserProxy(_ => true, (_, _) => true);
 
         private static int GetPort(TcpListener server) => ((IPEndPoint)server.LocalEndpoint).Port;
 
@@ -153,7 +153,17 @@ namespace PatreonDownloader.Tests
             using TcpClient client = await ConnectToProxy(proxy);
             await Send(client, "CONNECT localhost:443 HTTP/1.1\r\n\r\n");
 
-            Assert.StartsWith("HTTP/1.1 403 ", await ReadToEnd(client.GetStream()));
+            Assert.StartsWith($"HTTP/1.1 {LocalBrowserProxy.DestinationNotAllowedStatus}\r\n", await ReadToEnd(client.GetStream()));
+        }
+
+        [Fact]
+        public async Task ClientNotAllowed_ReturnsForbidden()
+        {
+            using LocalBrowserProxy proxy = new LocalBrowserProxy(_ => false, (_, _) => true);
+            using TcpClient client = await ConnectToProxy(proxy);
+            await Send(client, "CONNECT localhost:443 HTTP/1.1\r\n\r\n");
+
+            Assert.StartsWith($"HTTP/1.1 {LocalBrowserProxy.ClientNotAllowedStatus}\r\n", await ReadToEnd(client.GetStream()));
         }
 
         [Theory]
