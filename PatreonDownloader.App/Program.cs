@@ -7,6 +7,7 @@ using Microsoft.Extensions.Configuration;
 using NLog;
 using PatreonDownloader.App.Models;
 using PatreonDownloader.Implementation;
+using PatreonDownloader.Implementation.Helpers;
 using PatreonDownloader.Implementation.Models;
 using UniversalDownloaderPlatform.Common.Enums;
 using UniversalDownloaderPlatform.Common.Events;
@@ -21,11 +22,21 @@ namespace PatreonDownloader.App
     {
         private static readonly Logger _logger = LogManager.GetCurrentClassLogger();
         private static UniversalDownloader _universalDownloader;
+        private static LocalBrowserProxy _browserProxy;
+        private static bool _isUseBrowserProxy;
         private static IConfiguration _configuration;
         private static int _filesDownloaded;
 
         static async Task Main(string[] args)
         {
+            //VPN clients on Windows apply split tunneling rules to each executable separately and might miss dual-stack sockets.
+            //Do not change anything if a proxy server is provided by the user or configured in the system.
+            _isUseBrowserProxy = OperatingSystem.IsWindows() &&
+                                 !args.Any(x => x.StartsWith("--proxy-server-address", StringComparison.Ordinal)) &&
+                                 !NetworkHelper.IsSystemProxyUsed();
+            if (_isUseBrowserProxy)
+                NetworkHelper.PreferIPv4();
+
             _configuration = new ConfigurationBuilder()
                 .AddJsonFile("settings.json", true, false)
                 .Build();
@@ -105,6 +116,9 @@ namespace PatreonDownloader.App
                     _logger.Fatal($"Error during patreon downloader disposal! Exception: {ex}");
                 }
             }
+
+            _browserProxy?.Dispose();
+            _browserProxy = null;
         }
 
         private static async Task RunPatreonDownloader(CommandLineOptions commandLineOptions)
@@ -148,6 +162,10 @@ namespace PatreonDownloader.App
                 throw new Exception($"Invalid proxy server address: {commandLineOptions.ProxyServerAddress}");
             }
 
+            //Pass browser's traffic through this process, otherwise the browser would need its own split tunneling rule
+            if (_isUseBrowserProxy)
+                _browserProxy = new LocalBrowserProxy();
+
             PatreonDownloaderSettings settings = new PatreonDownloaderSettings
             {
                 UrlBlackList = (_configuration["UrlBlackList"] ?? "").ToLowerInvariant().Split("|").ToList(),
@@ -166,6 +184,7 @@ namespace PatreonDownloader.App
                 MaxFilenameLength = commandLineOptions.MaxFilenameLength,
                 FallbackToContentTypeFilenames = commandLineOptions.FilenamesFallbackToContentType,
                 ProxyServerAddress = commandLineOptions.ProxyServerAddress,
+                BrowserProxyServerAddress = _browserProxy?.Address,
                 IsUseLegacyFilenaming = commandLineOptions.IsUseLegacyFilenaming
             };
 
